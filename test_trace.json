@@ -1,0 +1,30 @@
+{
+  "resourceSpans": [{
+    "resource": {
+      "attributes": []
+    },
+    "scopeSpans": [{
+      "scope": {
+        "name": "test-tracer"
+      },
+      "spans": [{
+        "traceId": "aabbccdd11223344aabbccdd11223344",
+        "spanId": "1122334411223344", 
+        "name": "sqs-publish",
+        "kind": 3,
+        "startTimeUnixNano": 1640000000000000000,
+        "endTimeUnixNano": 1640000001000000000,
+        "attributes": [
+          {
+            "key": "messaging.system",
+            "value": {"stringValue": "aws.sqs"}
+          },
+          {
+            "key": "messaging.operation",
+            "value": {"stringValue": "publish"}
+          }
+        ]
+      }]
+    }]
+  }]
+}
