@@ -1,0 +1,21 @@
+dist:
+  name: otelcol-audit
+  description: OpenTelemetry Collector with Schema Audit Processor
+  output_path: ./dist
+  goos: ["darwin"]
+  goarch: ["arm64"]
+
+exporters:
+  - gomod: go.opentelemetry.io/collector/exporter/debugexporter v0.138.0
+  - gomod: go.opentelemetry.io/collector/exporter/otlpexporter v0.138.0
+
+receivers:
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.138.0
+
+processors:
+  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.138.0
+
+connectors:
+  # Audit connector (local)
+  - gomod: github.com/andrefrco/otel-recipes/connectors/audit v0.0.0
+    path: "./connectors/audit"

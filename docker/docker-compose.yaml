@@ -1,0 +1,31 @@
+version: '3.8'
+
+services:
+  # LGTM Stack (Loki + Grafana + Tempo + Mimir)
+  lgtm:
+    image: grafana/otel-lgtm:latest
+    ports:
+      - "3000:3000"   # Grafana
+      - "3100:3100"   # Loki
+      - "3200:3200"   # Tempo
+      - "9009:9009"   # Mimir
+      - "4317:4317"   # OTLP gRPC
+    networks:
+      - lgtm
+
+  # Our Custom Collector with Audit Processor
+  otel-collector:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "4318:4318"  # OTLP HTTP
+      - "8888:8888"  # Metrics
+    networks:
+      - lgtm
+    depends_on:
+      - lgtm
+
+networks:
+  lgtm:
+    driver: bridge
