@@ -2,17 +2,17 @@ package audit
 
 import "go.opentelemetry.io/collector/component"
 
-// Config define a configuração do connector de auditoria
+// Config defines the audit connector configuration
 type Config struct {
 	SemanticConventions SemanticConventionsConfig `mapstructure:"semantic_conventions"`
 	Rules               AuditRules                `mapstructure:"rules"`
 }
 
-// SemanticConventionsConfig define a configuração das semantic conventions
+// SemanticConventionsConfig defines the semantic conventions configuration
 type SemanticConventionsConfig struct {
-	TargetVersion string   `mapstructure:"target_version"` // Versão específica (ex: "v1.25.0", "main", "latest")
-	AutoDiscover  bool     `mapstructure:"auto_discover"`  // Se deve descobrir automaticamente os modelos
-	Models        []string `mapstructure:"models"`         // Lista específica de modelos (opcional, sobrescreve auto_discover)
+	TargetVersion string   `mapstructure:"target_version"` // Specific version (e.g., "v1.25.0", "main", "latest")
+	AutoDiscover  bool     `mapstructure:"auto_discover"`  // Whether to automatically discover models
+	Models        []string `mapstructure:"models"`         // Specific model list (optional, overrides auto_discover)
 }
 
 // AuditRules defines the audit rules configuration

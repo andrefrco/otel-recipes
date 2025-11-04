@@ -15,7 +15,9 @@ services:
 
   # Our Custom Collector with Audit Processor
   otel-collector:
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     ports:
       - "4318:4318"  # OTLP HTTP
       - "8888:8888"  # Metrics

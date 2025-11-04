@@ -48,23 +48,29 @@ func createTracesToLogs(
 ) (connector.Traces, error) {
 	config := cfg.(*Config)
 
-	// Cria um consumer de traces que será o próximo na pipeline
-	// Por enquanto, usamos um consumer dummy que não faz nada
-	tracesConsumer := &dummyTracesConsumer{}
+	// NOTE: When the connector is used as an EXPORTER (as in config.yaml:36),
+	// the Collector manages fanout automatically. The tracesConsumer here
+	// is only necessary if the connector were used as an intermediate in the pipeline,
+	// but in our case, it's always a final destination (only generates logs).
+	// Therefore we use a no-op consumer.
+	tracesConsumer := &noOpTracesConsumer{}
 
 	return NewAuditConnector(config, tracesConsumer, logsConsumer, set.Logger), nil
 }
 
-// dummyTracesConsumer é um consumer dummy para completar a interface
-// Na implementação real, isso seria o próximo consumer na pipeline
-type dummyTracesConsumer struct{}
+// noOpTracesConsumer is a consumer that does nothing
+// Used because when the connector is configured as an exporter,
+// the Collector already manages fanout and this consumer is never called.
+// If in the future we want to use the connector as an intermediate (not exporter),
+// we would need to inject the next consumer here via connector.Settings.
+type noOpTracesConsumer struct{}
 
-func (d *dummyTracesConsumer) Capabilities() consumer.Capabilities {
+func (d *noOpTracesConsumer) Capabilities() consumer.Capabilities {
 	return consumer.Capabilities{MutatesData: false}
 }
 
-func (d *dummyTracesConsumer) ConsumeTraces(ctx context.Context, td ptrace.Traces) error {
-	// Por enquanto, não faz nada
-	// Na implementação real, enviaria para o próximo consumer
+func (d *noOpTracesConsumer) ConsumeTraces(ctx context.Context, td ptrace.Traces) error {
+	// No-op: when used as exporter, the Collector doesn't call this method
+	// because it already manages fanout automatically for all exporters
 	return nil
 }

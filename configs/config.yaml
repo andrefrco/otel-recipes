@@ -19,9 +19,9 @@ exporters:
 connectors:
   audit:
     semantic_conventions:
-      target_version: "main"  # Pode ser "main", "v1.25.0", "v1.24.0", etc.
-      auto_discover: true     # Descobre automaticamente todos os modelos disponíveis
-      # models: []            # Lista específica de modelos (opcional, sobrescreve auto_discover)
+      target_version: "main"  # Can be "main", "v1.25.0", "v1.24.0", etc.
+      auto_discover: true     # Automatically discover all available models
+      # models: []            # Specific model list (optional, overrides auto_discover)
     rules:
       enable_http_audit: true
       enable_database_audit: true

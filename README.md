@@ -1,18 +1,111 @@
-# OpenTelemetry Collector distributions
+# OpenTelemetry Recipes
 
-> :warning: **Important note:** Git tags in this repository may change at any time to fix any issues found during a release. They are only meant to trigger Github releases and should not be relied upon.
+A collection of custom OpenTelemetry Collector components (vibe-coded project).
 
-This repository assembles OpenTelemetry Collector distributions, such as the "core" distribution, or "contrib". It may contain non-official distributions, focused on specific use-cases, such as the load-balancer.
+This repository contains reusable components for the OpenTelemetry Collector, including connectors, processors, exporters, and receivers.
 
-Each distribution contains:
+## 🏗️ Repository Structure
 
-- Binaries for a multitude of platforms and architectures (at least linux_amd64, linux_arm64, windows_amd64 and darwin_arm64)
-- Multi-arch container images (at least amd64 and arm64)
-- Packages to be used with Linux distributions (apk, RPM, deb), Mac OS (brew) for the above-mentioned architectures
+```
+otel-recipes/
+├── connectors/    # Connector components
+├── processors/    # Processor components
+├── exporters/     # Exporter components
+├── receivers/     # Receiver components
+├── configs/       # Configuration files
+├── examples/      # Usage examples
+├── docker/        # Docker setup
+└── scripts/       # Build and utility scripts
+```
 
-More details about each individual distribution can be seen in its own readme files.
+## 📦 Components
 
-Current list of distributions:
+### Connectors
 
-- [OpenTelemetry Collector (also known as "otelcol")](./distributions/otelcol)
-- [OpenTelemetry Collector Contrib (also known as "otelcol-contrib")](./distributions/otelcol-contrib)
+- **[Audit Connector](connectors/audit/)** - Validates traces against semantic conventions and generates audit logs
+
+### Processors
+
+_(None yet - contributions welcome!)_
+
+### Exporters
+
+_(None yet - contributions welcome!)_
+
+### Receivers
+
+_(None yet - contributions welcome!)_
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- Go 1.22+
+- OpenTelemetry Collector Builder (`otelcol-builder`)
+- `curl` (for testing examples)
+
+### Build
+
+```bash
+/Users/andre.francisco/Developer/Go/bin/builder --config=otelcol-builder.yaml --skip-strict-versioning
+```
+
+This generates the custom collector binary at `./dist/otelcol-audit`.
+
+### Run
+
+```bash
+./dist/otelcol-audit --config=configs/config.yaml
+```
+
+### Test
+
+See component-specific READMEs for testing instructions. Example scripts are available in `examples/scripts/`.
+
+Example:
+```bash
+./examples/scripts/send_trace.sh
+```
+
+## 📚 Documentation
+
+Each component has its own README with detailed documentation:
+
+- **Connectors**: See `connectors/<name>/README.md`
+- **Processors**: See `processors/<name>/README.md`
+- **Exporters**: See `exporters/<name>/README.md`
+- **Receivers**: See `receivers/<name>/README.md`
+
+## 🔧 Configuration
+
+Configuration files are in the `configs/` directory. Each component may have its own configuration section in the collector config.
+
+Example configuration structure:
+
+```yaml
+connectors:
+  audit:
+    # Component-specific config
+    # See component README for details
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug, audit]
+```
+
+## 📝 Contributing
+
+When adding a new component:
+
+1. Create the component in the appropriate directory (`connectors/`, `processors/`, etc.)
+2. Follow the structure guidelines in [STRUCTURE.md](STRUCTURE.md)
+3. Add the component to `otelcol-builder.yaml`
+4. Create a component-specific README
+5. Add examples if applicable
+
+## 📄 License
+
+See [LICENSE](LICENSE) for details.

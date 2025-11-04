@@ -21,19 +21,19 @@ import (
 
 // AuditConnector implements both consumer.Traces and component.LogsReceiver
 type AuditConnector struct {
-	// Para receber traces
+	// To receive traces
 	tracesConsumer consumer.Traces
 
-	// Para enviar logs
+	// To send logs
 	logsConsumer consumer.Logs
 
-	// Canal para auditoria assíncrona
+	// Channel for async audit
 	auditChan chan TraceAuditData
 
-	// Configuração
+	// Configuration
 	config *Config
 
-	// Controle de lifecycle
+	// Lifecycle control
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -46,14 +46,15 @@ type AuditConnector struct {
 	httpClient  *http.Client
 }
 
-// TraceAuditData representa os dados para auditoria
+// TraceAuditData represents data for audit
+// IMPORTANT: All fields are CLONED to avoid race conditions
 type TraceAuditData struct {
-	span     ptrace.Span
-	resource pcommon.Resource
-	scope    pcommon.InstrumentationScope
+	span     ptrace.Span                  // Cloned before sending to channel
+	resource pcommon.Resource             // Cloned before sending to channel
+	scope    pcommon.InstrumentationScope // Cloned before sending to channel
 }
 
-// SemanticConvention representa uma convenção semântica
+// SemanticConvention represents a semantic convention
 type SemanticConvention struct {
 	Groups []AttributeGroup `yaml:"groups"`
 }
@@ -83,68 +84,70 @@ type EnumValue struct {
 	Brief string `yaml:"brief"`
 }
 
-// NewAuditConnector cria uma nova instância do AuditConnector
+// NewAuditConnector creates a new instance of AuditConnector
 func NewAuditConnector(config *Config, tracesConsumer consumer.Traces, logsConsumer consumer.Logs, logger *zap.Logger) *AuditConnector {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &AuditConnector{
 		tracesConsumer: tracesConsumer,
 		logsConsumer:   logsConsumer,
-		auditChan:      make(chan TraceAuditData, 1000), // Buffer de 1000
+		auditChan:      make(chan TraceAuditData, 1000), // Buffer of 1000
 		config:         config,
 		ctx:            ctx,
 		cancel:         cancel,
 		logger:         logger,
 		conventions:    make(map[string]*SemanticConvention),
-		httpClient:     &http.Client{},
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second, // Timeout to prevent hanging
+		},
 	}
 }
 
-// Start inicia o connector
+// Start starts the connector
 func (ac *AuditConnector) Start(ctx context.Context, host component.Host) error {
 	ac.logger.Info("Starting audit connector")
 
-	// Carrega as semantic conventions
+	// Load semantic conventions
 	if err := ac.loadSemanticConventions(); err != nil {
 		ac.logger.Error("Failed to load semantic conventions", zap.Error(err))
 		return err
 	}
 
-	// Inicia a goroutine de auditoria
+	// Start audit goroutine
 	ac.wg.Add(1)
 	go ac.auditWorker()
 
 	return nil
 }
 
-// Shutdown para o connector
+// Shutdown stops the connector
 func (ac *AuditConnector) Shutdown(ctx context.Context) error {
 	ac.logger.Info("Shutting down audit connector")
 
-	// Cancela o contexto
+	// Cancel context
 	ac.cancel()
 
-	// Fecha o canal de auditoria
+	// Close audit channel
 	close(ac.auditChan)
 
-	// Aguarda a goroutine terminar
+	// Wait for goroutine to finish
 	ac.wg.Wait()
 
 	return nil
 }
 
-// Capabilities implementa a interface connector.Traces
+// Capabilities implements the connector.Traces interface
 func (ac *AuditConnector) Capabilities() consumer.Capabilities {
 	return consumer.Capabilities{MutatesData: false}
 }
 
-// ConsumeTraces implementa consumer.Traces
+// ConsumeTraces implements consumer.Traces
 func (ac *AuditConnector) ConsumeTraces(ctx context.Context, td ptrace.Traces) error {
 	ac.logger.Info("ConsumeTraces called",
 		zap.Int("resource_spans", td.ResourceSpans().Len()),
 		zap.Int("total_spans", td.SpanCount()))
 
-	// Envia traces para auditoria assíncrona
+	// Send traces for async audit
 	for i := 0; i < td.ResourceSpans().Len(); i++ {
 		rs := td.ResourceSpans().At(i)
 		resource := rs.Resource()
@@ -160,20 +163,30 @@ func (ac *AuditConnector) ConsumeTraces(ctx context.Context, td ptrace.Traces) e
 					zap.String("span_id", span.SpanID().String()),
 					zap.String("span_name", span.Name()))
 
-				// Cria cópia dos dados para auditoria assíncrona
+				// CRITICAL: Clone data to avoid race conditions
+				// The Collector may reuse spans after ConsumeTraces returns
+				spanClone := ptrace.NewSpan()
+				span.CopyTo(spanClone)
+
+				resourceClone := pcommon.NewResource()
+				resource.CopyTo(resourceClone)
+
+				scopeClone := pcommon.NewInstrumentationScope()
+				scope.CopyTo(scopeClone)
+
 				auditData := TraceAuditData{
-					span:     span,
-					resource: resource,
-					scope:    scope,
+					span:     spanClone,
+					resource: resourceClone,
+					scope:    scopeClone,
 				}
 
-				// Envia para canal de auditoria (não-bloqueante)
+				// Send to audit channel (non-blocking)
 				select {
 				case ac.auditChan <- auditData:
 					ac.logger.Debug("Audit data sent to channel",
 						zap.String("span_id", span.SpanID().String()))
 				default:
-					// Canal cheio, log de warning
+					// Channel full, log warning
 					ac.logger.Warn("Audit channel full, skipping audit for span",
 						zap.String("span_id", span.SpanID().String()))
 				}
@@ -181,11 +194,11 @@ func (ac *AuditConnector) ConsumeTraces(ctx context.Context, td ptrace.Traces) e
 		}
 	}
 
-	// Envia traces para o próximo consumer (passthrough)
+	// Send traces to next consumer (passthrough)
 	return ac.tracesConsumer.ConsumeTraces(ctx, td)
 }
 
-// auditWorker processa traces para auditoria
+// auditWorker processes traces for audit
 func (ac *AuditConnector) auditWorker() {
 	ac.logger.Info("Audit worker started")
 
@@ -194,23 +207,24 @@ func (ac *AuditConnector) auditWorker() {
 			zap.String("span_id", auditData.span.SpanID().String()),
 			zap.String("span_name", auditData.span.Name()))
 
-		// Realiza auditoria do span
+		// Perform span audit
 		issues := ac.auditSpan(auditData.span, auditData.resource, auditData.scope)
 
 		ac.logger.Info("Audit completed",
 			zap.String("span_id", auditData.span.SpanID().String()),
-			zap.Int("issues_found", len(issues)))
+			zap.Int("issues_found", len(issues)),
+			zap.Any("violations", issues))
 
-		// Gera log de auditoria
+		// Generate audit log
 		ac.generateAuditLog(auditData.span, auditData.resource, auditData.scope, "semantic_convention", issues)
 	}
 }
 
-// auditSpan audita um span individual
+// auditSpan audits an individual span
 func (ac *AuditConnector) auditSpan(span ptrace.Span, resource pcommon.Resource, scope pcommon.InstrumentationScope) []AuditIssue {
 	var issues []AuditIssue
 
-	// Valida cada atributo no span
+	// 1. Validate each existing attribute in the span
 	span.Attributes().Range(func(attrName string, attrValue pcommon.Value) bool {
 		issue := ac.validateAttribute(attrName, attrValue.AsString())
 		if issue != nil {
@@ -219,24 +233,117 @@ func (ac *AuditConnector) auditSpan(span ptrace.Span, resource pcommon.Resource,
 		return true
 	})
 
+	// 2. Validate missing required attributes in the span
+	issues = append(issues, ac.validateMissingRequiredAttributes(span.Attributes())...)
+
+	// 3. Validate resource attributes
+	issues = append(issues, ac.validateResourceAttributes(resource)...)
+
 	return issues
 }
 
-// validateSpanAttributes valida os atributos do span
+// validateMissingRequiredAttributes checks if required attributes are missing
+func (ac *AuditConnector) validateMissingRequiredAttributes(attributes pcommon.Map) []AuditIssue {
+	var issues []AuditIssue
+
+	// Create a quick map of existing attributes for O(1) lookup
+	existingAttrs := make(map[string]bool)
+	attributes.Range(func(key string, value pcommon.Value) bool {
+		existingAttrs[key] = true
+		return true
+	})
+
+	// Iterate through semantic conventions looking for missing required attributes
+	for _, convention := range ac.conventions {
+		for _, group := range convention.Groups {
+			for _, attr := range group.Attributes {
+				if attr.Requirement == "required" {
+					if !existingAttrs[attr.ID] {
+						issues = append(issues, AuditIssue{
+							Attribute:   attr.ID,
+							ActualValue: "",
+							IssueType:   "missing_required_attribute",
+						})
+					}
+				}
+			}
+		}
+	}
+
+	return issues
+}
+
+// validateResourceAttributes validates resource attributes
+func (ac *AuditConnector) validateResourceAttributes(resource pcommon.Resource) []AuditIssue {
+	var issues []AuditIssue
+
+	// Validate each resource attribute
+	resource.Attributes().Range(func(attrName string, attrValue pcommon.Value) bool {
+		issue := ac.validateAttribute(attrName, attrValue.AsString())
+		if issue != nil {
+			// Mark as a resource attribute
+			issue.IssueType = "resource_" + issue.IssueType
+			issues = append(issues, *issue)
+		}
+		return true
+	})
+
+	return issues
+}
+
+// validateSpanAttributes validates span attributes
 func (ac *AuditConnector) validateAttribute(attrName, attrValue string) *AuditIssue {
-	// Encontra a definição do atributo nas semantic conventions
+	// Find attribute definition in semantic conventions
 	for _, convention := range ac.conventions {
 		for _, group := range convention.Groups {
 			for _, attr := range group.Attributes {
 				if attr.ID == attrName {
-					// Encontrou a definição do atributo - valida
+					// Found attribute definition - validate
 					return ac.validateAttributeValue(attr, attrName, attrValue)
 				}
 			}
 		}
 	}
 
-	// Atributo não encontrado nas semantic conventions
+	// Check for template attributes (e.g., k8s.node.label.<key>, k8s.pod.label.<key>)
+	// These are dynamic attributes that follow a pattern
+	if ac.isTemplateAttribute(attrName) {
+		// Template attribute found - it's valid
+		return nil
+	}
+
+	// Check for known valid attributes that might not be in semantic conventions
+	// or are deprecated/legacy but still commonly used
+	if ac.isKnownValidAttribute(attrName) {
+		// Known valid attribute - accept it
+		return nil
+	}
+
+	// Special case: k8s attributes that should be in semantic conventions
+	// If it starts with k8s. and is not a template, it might be a bug in our loading
+	if len(attrName) > 4 && attrName[:4] == "k8s." {
+		ac.logger.Debug("K8s attribute not found in conventions",
+			zap.String("attribute", attrName),
+			zap.Int("conventions_count", len(ac.conventions)))
+		// Log first few attribute IDs from k8s model for debugging
+		for url, convention := range ac.conventions {
+			if len(url) > 0 && url[len(url)-10:] == "k8s/registry.yaml" {
+				ac.logger.Debug("K8s convention found",
+					zap.String("url", url),
+					zap.Int("groups", len(convention.Groups)))
+				for _, group := range convention.Groups {
+					if len(group.Attributes) > 0 {
+						ac.logger.Debug("K8s group attributes sample",
+							zap.String("group_id", group.ID),
+							zap.Int("attribute_count", len(group.Attributes)),
+							zap.String("first_attr", group.Attributes[0].ID))
+					}
+				}
+			}
+		}
+	}
+
+	// Attribute not found in semantic conventions
 	return &AuditIssue{
 		Attribute:   attrName,
 		ActualValue: attrValue,
@@ -244,14 +351,75 @@ func (ac *AuditConnector) validateAttribute(attrName, attrValue string) *AuditIs
 	}
 }
 
-// validateAttributeValue valida o valor de um atributo
+// isKnownValidAttribute checks if an attribute is a known valid attribute
+// that may not be in semantic conventions but is widely used and accepted
+func (ac *AuditConnector) isKnownValidAttribute(attrName string) bool {
+	// Known valid attributes that are commonly used but may not be in all semantic convention versions
+	knownValidAttributes := map[string]bool{
+		// Code attributes (commonly used for code instrumentation)
+		"code.lineno":    true,
+		"code.filepath":  true,
+		"code.namespace": true,
+		"code.function":  true,
+		// Thread attributes (commonly used in Java/application instrumentation)
+		"thread.name": true,
+		"thread.id":   true,
+		// Telemetry SDK attributes (common in all SDKs)
+		"telemetry.sdk.name":       true,
+		"telemetry.sdk.version":    true,
+		"telemetry.sdk.language":   true,
+		"telemetry.distro.name":    true,
+		"telemetry.distro.version": true,
+		// Messaging operation (deprecated but still used, replaced by messaging.operation.type/name)
+		"messaging.operation": true,
+		// Container attributes (should be in container model, but checking here as fallback)
+		"container.id": true,
+	}
+
+	return knownValidAttributes[attrName]
+}
+
+// isTemplateAttribute checks if an attribute name matches a known template pattern
+func (ac *AuditConnector) isTemplateAttribute(attrName string) bool {
+	// Known template patterns from semantic conventions
+	templatePatterns := []string{
+		"k8s.node.label.",
+		"k8s.node.annotation.",
+		"k8s.namespace.label.",
+		"k8s.namespace.annotation.",
+		"k8s.pod.label.",
+		"k8s.pod.annotation.",
+		"k8s.replicaset.label.",
+		"k8s.replicaset.annotation.",
+		"k8s.deployment.label.",
+		"k8s.deployment.annotation.",
+		"k8s.statefulset.label.",
+		"k8s.statefulset.annotation.",
+		"k8s.daemonset.label.",
+		"k8s.daemonset.annotation.",
+		"k8s.job.label.",
+		"k8s.job.annotation.",
+		"k8s.cronjob.label.",
+		"k8s.cronjob.annotation.",
+	}
+
+	for _, pattern := range templatePatterns {
+		if len(attrName) > len(pattern) && attrName[:len(pattern)] == pattern {
+			return true
+		}
+	}
+
+	return false
+}
+
+// validateAttributeValue validates an attribute value
 func (ac *AuditConnector) validateAttributeValue(attr Attribute, attrName, attrValue string) *AuditIssue {
-	// Extrai membros enum do campo type
+	// Extract enum members from type field
 	var members []EnumValue
 
 	switch typeValue := attr.Type.(type) {
 	case map[string]interface{}:
-		// Type é um objeto com members
+		// Type is an object with members
 		if membersData, ok := typeValue["members"]; ok {
 			if membersList, ok := membersData.([]interface{}); ok {
 				for _, memberData := range membersList {
@@ -272,16 +440,16 @@ func (ac *AuditConnector) validateAttributeValue(attr Attribute, attrName, attrV
 			}
 		}
 	case string:
-		// Type é uma string simples, não precisa de validação enum
+		// Type is a simple string, no enum validation needed
 	}
 
-	// Se o atributo tem membros enum, valida contra eles
+	// If attribute has enum members, validate against them
 	if len(members) > 0 {
 		var validValues []string
 		for _, member := range members {
 			validValues = append(validValues, member.Value)
 			if member.Value == attrValue {
-				return nil // Valor válido encontrado
+				return nil // Valid value found
 			}
 		}
 
@@ -293,7 +461,7 @@ func (ac *AuditConnector) validateAttributeValue(attr Attribute, attrName, attrV
 		}
 	}
 
-	// Para atributos não-enum, só verifica se o valor está presente
+	// For non-enum attributes, only check if value is present
 	if attrValue == "" && attr.Requirement == "required" {
 		return &AuditIssue{
 			Attribute:   attrName,
@@ -302,10 +470,10 @@ func (ac *AuditConnector) validateAttributeValue(attr Attribute, attrName, attrV
 		}
 	}
 
-	return nil // Válido
+	return nil // Valid
 }
 
-// AuditIssue representa um problema encontrado na auditoria
+// AuditIssue represents a problem found during audit
 type AuditIssue struct {
 	Attribute   string   `json:"attribute"`
 	ActualValue string   `json:"actual_value"`
@@ -313,7 +481,7 @@ type AuditIssue struct {
 	IssueType   string   `json:"issue_type"`
 }
 
-// generateAuditLog gera um log de auditoria
+// generateAuditLog generates an audit log
 func (ac *AuditConnector) generateAuditLog(span ptrace.Span, resource pcommon.Resource, scope pcommon.InstrumentationScope, auditType string, issues []AuditIssue) {
 	ac.logger.Info("generateAuditLog called",
 		zap.String("span_id", span.SpanID().String()),
@@ -343,7 +511,7 @@ func (ac *AuditConnector) generateAuditLog(span ptrace.Span, resource pcommon.Re
 		record.Body().SetStr("SEMANTIC_CONVENTION_OK: All semantic conventions followed")
 	}
 
-	// Adiciona atributos de auditoria
+	// Add audit attributes
 	eventType := "audit_success"
 	if len(issues) > 0 {
 		eventType = "audit_violation"
@@ -357,7 +525,7 @@ func (ac *AuditConnector) generateAuditLog(span ptrace.Span, resource pcommon.Re
 	record.Attributes().PutStr("audit_type", auditType)
 	record.Attributes().PutStr("service", "otel-audit-connector")
 
-	// Adiciona informações da biblioteca e versão
+	// Add library and version information
 	if scope.Name() != "" {
 		record.Attributes().PutStr("library_name", scope.Name())
 	}
@@ -365,7 +533,7 @@ func (ac *AuditConnector) generateAuditLog(span ptrace.Span, resource pcommon.Re
 		record.Attributes().PutStr("library_version", scope.Version())
 	}
 
-	// Adiciona informações do resource (service.name, service.version, etc.)
+	// Add resource information (service.name, service.version, etc.)
 	if resource.Attributes().Len() > 0 {
 		if serviceName, exists := resource.Attributes().Get("service.name"); exists {
 			record.Attributes().PutStr("service_name", serviceName.Str())
@@ -378,18 +546,18 @@ func (ac *AuditConnector) generateAuditLog(span ptrace.Span, resource pcommon.Re
 		}
 	}
 
-	// Adiciona issues se houver
+	// Add issues if any
 	if len(issues) > 0 {
 		record.Attributes().PutInt("violation_count", int64(len(issues)))
 
-		// Converte issues para JSON string para facilitar parsing no Loki
+		// Convert issues to JSON string for easier parsing in Loki
 		issuesJSON, err := json.Marshal(issues)
 		if err == nil {
 			record.Attributes().PutStr("violations", string(issuesJSON))
 		}
 	}
 
-	// Adiciona atributos do resource (se existirem)
+	// Add resource attributes (if they exist)
 	if resource.Attributes().Len() > 0 {
 		resource.Attributes().CopyTo(record.Attributes())
 	}
@@ -398,7 +566,7 @@ func (ac *AuditConnector) generateAuditLog(span ptrace.Span, resource pcommon.Re
 		zap.String("span_id", span.SpanID().String()),
 		zap.Int("log_records", logs.LogRecordCount()))
 
-	// Envia o log para o consumer
+	// Send log to consumer
 	if err := ac.logsConsumer.ConsumeLogs(context.Background(), logs); err != nil {
 		ac.logger.Error("Failed to send audit log", zap.Error(err))
 	} else {
@@ -407,7 +575,7 @@ func (ac *AuditConnector) generateAuditLog(span ptrace.Span, resource pcommon.Re
 	}
 }
 
-// loadSemanticConvention carrega uma semantic convention específica
+// loadSemanticConvention loads a specific semantic convention
 func (ac *AuditConnector) loadSemanticConvention(url string) (int, error) {
 	resp, err := ac.httpClient.Get(url)
 	if err != nil {
@@ -429,27 +597,27 @@ func (ac *AuditConnector) loadSemanticConvention(url string) (int, error) {
 	return len(convention.Groups), nil
 }
 
-// loadSemanticConventions carrega as semantic conventions automaticamente
+// loadSemanticConventions automatically loads semantic conventions
 func (ac *AuditConnector) loadSemanticConventions() error {
 	ac.logger.Info("Loading semantic conventions automatically...")
 
 	var models []string
 	var err error
 
-	// Verifica se deve usar lista específica de modelos
+	// Check if should use specific model list
 	if len(ac.config.SemanticConventions.Models) > 0 {
 		ac.logger.Info("Using specific models from config",
 			zap.Int("count", len(ac.config.SemanticConventions.Models)))
 		models = ac.config.SemanticConventions.Models
 	} else if ac.config.SemanticConventions.AutoDiscover {
-		// Descobre dinamicamente todos os modelos disponíveis
+		// Dynamically discover all available models
 		models, err = ac.discoverAvailableModels()
 		if err != nil {
 			ac.logger.Warn("Failed to discover models, using fallback list", zap.Error(err))
 			models = ac.getFallbackModels()
 		}
 	} else {
-		// Usa lista de fallback
+		// Use fallback list
 		ac.logger.Info("Using fallback models list")
 		models = ac.getFallbackModels()
 	}
@@ -462,19 +630,36 @@ func (ac *AuditConnector) loadSemanticConventions() error {
 
 		ac.logger.Info("Loading semantic convention", zap.String("url", url))
 
-		// Tenta carregar o modelo
+		// Try to load the model
 		groups, err := ac.loadSemanticConvention(url)
 		if err != nil {
 			ac.logger.Debug("Failed to load semantic convention (skipping)",
 				zap.String("model", model),
 				zap.String("url", url),
 				zap.Error(err))
-			continue // Pula modelos que não existem
+			continue // Skip models that don't exist
 		}
 
 		ac.logger.Info("Loaded semantic convention",
 			zap.String("url", url),
+			zap.String("model", model),
 			zap.Int("groups", groups))
+
+		// Log k8s model specifically for debugging
+		if model == "k8s" {
+			ac.logger.Info("K8s model loaded successfully",
+				zap.String("url", url),
+				zap.Int("groups", groups))
+			// Count attributes in k8s model
+			if conv, ok := ac.conventions[url]; ok {
+				attrCount := 0
+				for _, group := range conv.Groups {
+					attrCount += len(group.Attributes)
+				}
+				ac.logger.Info("K8s model attribute count",
+					zap.Int("total_attributes", attrCount))
+			}
+		}
 
 		loadedCount++
 		totalGroups += groups
@@ -487,9 +672,9 @@ func (ac *AuditConnector) loadSemanticConventions() error {
 	return nil
 }
 
-// discoverAvailableModels consulta o repositório para descobrir modelos disponíveis
+// discoverAvailableModels queries the repository to discover available models
 func (ac *AuditConnector) discoverAvailableModels() ([]string, error) {
-	// Tenta consultar o índice de modelos do repositório
+	// Try to query the repository model index
 	indexURL := "https://raw.githubusercontent.com/open-telemetry/semantic-conventions/main/model/index.yaml"
 
 	resp, err := ac.httpClient.Get(indexURL)
@@ -519,27 +704,27 @@ func (ac *AuditConnector) discoverAvailableModels() ([]string, error) {
 	return nil, fmt.Errorf("no models found in index")
 }
 
-// getFallbackModels retorna uma lista de fallback caso a descoberta falhe
+// getFallbackModels returns a fallback list in case discovery fails
 func (ac *AuditConnector) getFallbackModels() []string {
 	return []string{
 		"http", "database", "rpc", "messaging", "trace", "resource", "cloud", "deployment",
 		"device", "exception", "faas", "host", "k8s", "os", "process", "service", "webengine",
 		"client", "server", "internal", "general", "network", "system", "user", "session",
 		"browser", "mobile", "ai", "llm", "vector", "embedding", "retrieval", "generation",
-		"completion", "chat", "function", "tool", "assistant", "content", "metadata",
+		"completion", "chat", "function", "tool", "assistant", "content", "metadata", "container",
 	}
 }
 
-// buildSemanticConventionURL constrói a URL para carregar semantic conventions
+// buildSemanticConventionURL builds the URL to load semantic conventions
 func (ac *AuditConnector) buildSemanticConventionURL(model string) string {
 	baseURL := "https://raw.githubusercontent.com/open-telemetry/semantic-conventions"
 
-	// Se targetVersion estiver configurado, usa ele
+	// If targetVersion is configured, use it
 	if ac.config.SemanticConventions.TargetVersion != "" {
 		return fmt.Sprintf("%s/%s/model/%s/registry.yaml",
 			baseURL, ac.config.SemanticConventions.TargetVersion, model)
 	}
 
-	// Senão usa main (versão mais recente)
+	// Otherwise use main (latest version)
 	return fmt.Sprintf("%s/main/model/%s/registry.yaml", baseURL, model)
 }

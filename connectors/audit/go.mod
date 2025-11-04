@@ -1,4 +1,4 @@
-module github.com/andrefrco/otel-recipes/connector/audit
+module github.com/andrefrco/otel-recipes/connectors/audit
 
 go 1.24
 
